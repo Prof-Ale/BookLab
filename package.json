@@ -1,0 +1,14 @@
+{
+  "description": "MathLab BookLab — Escritor Inteligente de Livros (app local, sem API paga)",
+  "engines": {
+    "node": ">=20"
+  },
+  "name": "mathlab-booklab",
+  "private": true,
+  "scripts": {
+    "serve": "node scripts/serve.mjs",
+    "test": "node --test tests/*.test.js"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

@@ -1,0 +1,12 @@
+node_modules/
+*.log
+.DS_Store
+# Produção do autor nunca entra no repositório
+projetos/
+exports/
+versions/
+prompts/
+*.booklab-lock
+.muse-github-snapshot-sync.json
+*.muse-github-snapshot-sync.json.tmp-*
+src-tauri/target/
