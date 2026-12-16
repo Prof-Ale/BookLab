@@ -1,0 +1,19 @@
+{
+  "contract": "mathlab.book/2",
+  "id": "livro-exemplo",
+  "title": "O Farol e a Maré (exemplo fictício)",
+  "author": "Autora Exemplo",
+  "briefing": { "kind": "naoficcao", "audience": "leitores curiosos",
+    "thesis": "Faróis contam a história da navegação.", "targetPages": 120 },
+  "voice": { "sample": "", "metrics": {} },
+  "bible": "## Tese\nFaróis como memória da costa.",
+  "glossary": [{ "term": "fresnel", "definition": "lente de anéis concêntricos", "locked": true }],
+  "research": [{ "id": "fonte-1", "label": "Arquivo marítimo municipal", "status": "pendente", "note": "" }],
+  "chapters": [
+    { "id": "cap-1", "title": "A primeira luz", "objective": "abrir com a cena do acendimento",
+      "markdown": "## Abertura\n\nA lente fresnel girou pela primeira vez. [VERIFICAR]",
+      "status": "rascunho" },
+    { "id": "cap-2", "title": "Tempestades", "objective": "", "markdown": "", "status": "esqueleto" }
+  ],
+  "snapshots": []
+}
