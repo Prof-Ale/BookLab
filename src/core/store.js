@@ -8,22 +8,28 @@ export class SaveError extends Error {}
 export class LockError extends Error {}
 export class ConflictError extends Error {}
 
-// Adaptador de arquivos mínimo: read/write/rename/exists/remove (async ou não).
+// Adaptador de arquivos mínimo: read/write/rename/remove e
+// createExclusive(path, text) -> true se criou, false se já existia.
+// createExclusive precisa ser ATÔMICO (wx em disco; check-and-set sem
+// await no meio em memória) — é ele que garante o escritor único.
 export class ProjectStore {
   constructor(adapter, { path = 'book.json', lockPath = '.booklab-lock' } = {}) {
     this.adapter = adapter; this.path = path; this.lockPath = lockPath;
     this.lastKnownHash = null;
   }
   async acquireLock(owner) {
+    const payload = JSON.stringify({ owner, at: new Date().toISOString() });
+    // aquisição atômica: dois processos simultâneos, só um cria a trava
+    if (await this.adapter.createExclusive(this.lockPath, payload)) return;
     const existing = await this.adapter.read(this.lockPath).catch(() => null);
-    if (existing) {
-      const lock = JSON.parse(existing);
-      if (lock.owner !== owner)
-        throw new LockError(`projeto aberto por ${lock.owner} desde ${lock.at}; ` +
-          'feche lá antes de editar aqui (escritor único).');
+    const lock = existing ? JSON.parse(existing) : null;
+    if (lock && lock.owner === owner) { // mesmo dono: renova o registro
+      await this.adapter.write(this.lockPath, payload);
+      return;
     }
-    await this.adapter.write(this.lockPath,
-      JSON.stringify({ owner, at: new Date().toISOString() }));
+    throw new LockError(`projeto aberto por ${lock?.owner || 'outro processo'} ` +
+      `desde ${lock?.at || 'horário desconhecido'}; ` +
+      'feche lá antes de editar aqui (escritor único).');
   }
   async releaseLock(owner) {
     const existing = await this.adapter.read(this.lockPath).catch(() => null);
@@ -73,6 +79,12 @@ export class MemoryAdapter {
       .filter(([k]) => k !== path).reduce((n, [, v]) => n + v.length, 0) + text.length;
     if (total > this.quotaBytes) throw new Error('QuotaExceededError: cota cheia');
     this.files.set(path, text);
+  }
+  // sem await entre checar e gravar: atômico no event loop
+  async createExclusive(path, text) {
+    if (this.files.has(path)) return false;
+    this.files.set(path, text);
+    return true;
   }
   async rename(from, to) {
     if (!this.files.has(from)) throw new Error(`não existe: ${from}`);

@@ -37,7 +37,9 @@ export function takeSnapshot(project, reason) {
   const snapshot = {
     id: newId('snap'), createdAt: new Date().toISOString(), reason,
     hash: projectHash(project),
-    chapters: project.chapters.map(c => ({ id: c.id, title: c.title, markdown: c.markdown })),
+    // capítulo INTEIRO (objetivo, status e campos futuros), cópia profunda:
+    // restaurar nunca perde metadado em silêncio
+    chapters: project.chapters.map(c => JSON.parse(JSON.stringify(c))),
     bible: project.bible || '',
   };
   project.snapshots = [...(project.snapshots || []), snapshot];
@@ -47,8 +49,17 @@ export function takeSnapshot(project, reason) {
 export function restoreSnapshot(project, snapshotId) {
   const snap = (project.snapshots || []).find(s => s.id === snapshotId);
   if (!snap) throw new Error(`snapshot não encontrado: ${snapshotId}`);
+  const current = new Map(project.chapters.map(c => [c.id, c]));
   takeSnapshot(project, `antes de restaurar ${snapshotId}`);
-  project.chapters = snap.chapters.map(c => ({ ...c, status: 'rascunho' }));
+  project.chapters = snap.chapters.map(c => {
+    const restored = JSON.parse(JSON.stringify(c));
+    // snapshot antigo sem objetivo/status: preserva o atual, nunca apaga
+    if (restored.objective === undefined)
+      restored.objective = current.get(c.id)?.objective || '';
+    if (restored.status === undefined)
+      restored.status = current.get(c.id)?.status || 'rascunho';
+    return restored;
+  });
   project.bible = snap.bible;
   return project;
 }

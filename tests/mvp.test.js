@@ -92,7 +92,9 @@ test('lote: compila com ID/checksum/orçamento declarado e valida resposta', () 
     range: { start: 0, end: 100 }, contextBudgetChars: 2000 });
   assert.match(batch.prompt, new RegExp(batch.id));
   assert.match(batch.prompt, /\[VERIFICAR\]/);
-  assert.equal(validateResponse(batch, reply(batch, 'Texto novo.')).content, 'Texto novo.');
+  // termo travado presente no trecho é protegido por padrão: sobrevive
+  assert.equal(validateResponse(batch, reply(batch, 'Texto novo fresnel.')).content,
+    'Texto novo fresnel.');
 });
 
 test('lote: rejeita resposta de outro lote, truncada, sem marcadores e trecho protegido', () => {
@@ -111,11 +113,11 @@ test('P1-3: aplicar resposta substitui só o intervalo; cauda preservada; snapsh
   const p = fixture();
   const before = p.chapters[0].markdown;
   const batch = compileBatch(p, { chapterId: 'cap-1', range: { start: 0, end: 100 } });
-  applyBatchResponse(p, batch, reply(batch, 'Abertura revisada.'));
-  assert.ok(p.chapters[0].markdown.startsWith('Abertura revisada.'));
+  applyBatchResponse(p, batch, reply(batch, 'Abertura revisada fresnel.'));
+  assert.ok(p.chapters[0].markdown.startsWith('Abertura revisada fresnel.'));
   assert.ok(p.chapters[0].markdown.endsWith('CAUDA-PROTEGIDA'));
   assert.equal(p.chapters[0].markdown.length,
-    'Abertura revisada.'.length + before.length - 100);
+    'Abertura revisada fresnel.'.length + before.length - 100);
   assert.equal(p.snapshots.length, 1);
 });
 

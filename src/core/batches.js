@@ -34,6 +34,13 @@ export function compileBatch(project, { chapterId, objective = '',
       `- [${r.status === 'verificada' ? 'verificada' : 'VERIFICAR'}] ${r.label}`).join('\n'), per),
   ];
   const sentText = range ? chapter.markdown.slice(range.start, range.end) : '';
+  // Termos travados do glossário presentes no trecho enviado são protegidos
+  // POR PADRÃO (fluxo normal da interface incluído): a resposta não pode
+  // alterá-los nem omiti-los. Trechos explícitos somam-se a eles.
+  const lockedTerms = (project.glossary || [])
+    .filter(g => g.locked && g.term && sentText.includes(g.term))
+    .map(g => g.term);
+  protectedSpans = [...new Set([...protectedSpans, ...lockedTerms])];
   const id = newId('lote');
   const checksum = sha256Hex(`${id}|${chapterId}|${sentText}`).slice(0, 16);
   const prompt = [
@@ -52,6 +59,7 @@ export function compileBatch(project, { chapterId, objective = '',
     `${BATCH_END} id=${id}>>>`,
   ].filter(Boolean).join('\n');
   return { id, kind, chapterId, range, checksum, protectedSpans,
+    sentTextHash: sha256Hex(sentText),
     contextSlices: slices.map(({ label, truncated }) => ({ label, truncated })),
     prompt, createdAt: new Date().toISOString(), status: 'pendente' };
 }
@@ -80,10 +88,26 @@ export function validateResponse(batch, responseText) {
 }
 
 // Aplica só após validar; snapshot antes; substitui só o intervalo do lote.
+// Se o capítulo foi editado depois de compilar, o hash do trecho atual
+// diverge do enviado e a resposta é REJEITADA — nunca aplicada em offsets
+// velhos sobre texto novo.
 export function applyBatchResponse(project, batch, responseText) {
   const { content } = validateResponse(batch, responseText);
   const chapter = project.chapters.find(c => c.id === batch.chapterId);
   if (!chapter) throw new BatchError(`capítulo não encontrado: ${batch.chapterId}`);
+  if (batch.range) {
+    const { start, end } = batch.range;
+    const current = chapter.markdown.slice(start, end);
+    const expectedHash = batch.sentTextHash ||
+      null; // lotes antigos: confere pelo checksum, que cobre o trecho
+    const diverged = expectedHash
+      ? sha256Hex(current) !== expectedHash
+      : sha256Hex(`${batch.id}|${batch.chapterId}|${current}`).slice(0, 16) !== batch.checksum;
+    if (start < 0 || end < start || end > chapter.markdown.length || diverged)
+      throw new BatchError('o capítulo foi editado depois de compilar este lote ' +
+        '(hash do trecho diverge do enviado). Nada foi aplicado: ' +
+        'recompile o lote sobre o texto atual.');
+  }
   takeSnapshot(project, `antes de aplicar lote ${batch.id}`);
   if (batch.range) {
     const { start, end } = batch.range;
