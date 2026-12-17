@@ -12,7 +12,7 @@ import { continuityReport } from '../src/core/continuity.js';
 
 const $ = id => document.getElementById(id);
 let project = createCleanProject(), currentId = project.chapters[0].id, lastBatch = null;
-let store = null, saveTimer = null, heartbeatTimer = null;
+let store = null, saveTimer = null, heartbeatTimer = null, lockWaitToken = 0;
 const owner = `booklab-${Math.random().toString(36).slice(2, 8)}`;
 const status = msg => { $('status').textContent = msg; };
 const chapter = () => project.chapters.find(c => c.id === currentId);
@@ -69,30 +69,62 @@ const scheduleSave = () => { if (!store) return;
 const startHeartbeat = () => {
   clearInterval(heartbeatTimer);
   heartbeatTimer = setInterval(() => {
-    store?.heartbeatLock(owner).catch(err =>
-      status(`ATENÇÃO: ${err.message}`));
+    const current = store; if (!current) return;
+    current.heartbeatLock(owner).catch(err => {
+      // Perdeu a trava (aba suspensa, outra assumiu): autosave e heartbeat
+      // desligam na hora — nenhuma gravação sem ser dona (P2 Codex).
+      if (err instanceof LockError) {
+        detachStore(current);
+        status(`ATENÇÃO: ${err.message} Autosave desligado; ` +
+          'reabra a pasta para voltar a editar com segurança.');
+      } else status(`ATENÇÃO: ${err.message}`);
+    });
   }, LOCK_HEARTBEAT_MS);
 };
 const detachStore = (target = store) => { // solta trava/heartbeat/autosave
+  lockWaitToken++; // cancela contagem regressiva/rechecagem pendente
   clearInterval(heartbeatTimer); heartbeatTimer = null;
   clearTimeout(saveTimer); saveTimer = null;
   target?.releaseLock(owner).catch(() => {});
   if (store === target) store = null;
 };
 // Adquire a trava; trava órfã só é assumida com clique explícito do autor.
+// Polimento: trava ainda "viva" (reabertura rápida, <35s) mostra contagem
+// regressiva e recheca sozinha com o mesmo handle, sem novo seletor de
+// pasta. Se o heartbeat renovar (outra aba viva de verdade), desiste após
+// ~40s com a mensagem original. Trocar de projeto/fechar cancela a espera.
 async function acquireWithTakeover(candidate) {
-  try { return await candidate.acquireLock(owner); }
-  catch (err) {
-    if (!(err instanceof LockError) || !err.stale) throw err;
-    const ok = window.confirm(
-      `A sessão anterior (${err.lock?.owner || 'desconhecida'}) parece ` +
-      'encerrada e deixou a trava do projeto.\n\n' +
-      'Assumir o projeto nesta aba? A troca fica registrada na trava. ' +
-      'Se outra aba estiver aberta editando, cancele e feche lá primeiro.');
-    if (!ok) throw new Error('trava órfã não assumida (cancelado pelo autor).');
-    const r = await candidate.acquireLock(owner, { confirmTakeover: true });
-    status(`Trava órfã assumida de ${r.takeover.from}; troca registrada.`);
-    return r;
+  const token = ++lockWaitToken;
+  const deadline = Date.now() + 40_000;
+  for (;;) {
+    try { return await candidate.acquireLock(owner); }
+    catch (err) {
+      if (!(err instanceof LockError)) throw err;
+      if (!err.stale && err.retryAfterMs > 0 && Date.now() < deadline) {
+        let remaining = err.retryAfterMs;
+        while (remaining > 0) {
+          if (token !== lockWaitToken)
+            throw new Error('espera pela trava cancelada (troca de projeto).');
+          status(`Sessão anterior ainda encerrando: a trava libera em ` +
+            `${Math.ceil(remaining / 1000)}s — aguardando e rechecando ` +
+            'automaticamente, sem precisar escolher a pasta de novo…');
+          const step = Math.min(1000, remaining);
+          await new Promise(r => setTimeout(r, step));
+          remaining -= step;
+        }
+        continue; // recheca: órfã -> confirmação; viva -> nova contagem
+      }
+      if (!err.stale) throw err;
+      const ok = window.confirm(
+        `A sessão anterior (${err.lock?.owner || 'desconhecida'}) parece ` +
+        'encerrada e deixou a trava do projeto.\n\n' +
+        'Assumir o projeto nesta aba? A troca fica registrada na trava. ' +
+        'Se outra aba estiver aberta editando, cancele e feche lá primeiro.');
+      if (!ok) throw new Error('trava órfã não assumida (cancelado pelo autor).');
+      const r = await candidate.acquireLock(owner, { confirmTakeover: true });
+      status(`Trava órfã assumida de ${r.takeover.from}; troca registrada.`);
+      return r;
+    }
   }
 }
 
@@ -124,10 +156,16 @@ $('importar').addEventListener('change', async ev => {
   const file = ev.target.files[0]; if (!file) return;
   try {
     const data = JSON.parse(await file.text());
-    project = data.schema === 'mathlab.book/1' ? importBook1(data)
+    const imported = data.schema === 'mathlab.book/1' ? importBook1(data)
       : parseProject(JSON.stringify(data));
+    // P1 (Codex, PR #3): importar troca o projeto da tela — a pasta
+    // anterior precisa desligar ANTES, senão o autosave gravaria o
+    // projeto importado sobre ela. Só desliga após parse válido.
+    detachStore();
+    project = imported;
     currentId = project.chapters[0]?.id; lastBatch = null; render();
-    status(`Projeto importado: ${project.title}`);
+    status(`Projeto importado: ${project.title}. Autosave desligado: ` +
+      'ele ainda não está salvo em pasta — use "Salvar na pasta".');
   } catch (err) { status(`Importação recusada: ${err.message}`); }
 });
 
@@ -180,7 +218,7 @@ $('salvar-pasta').onclick = async () => {
 };
 // Liberação ao fechar (best-effort): se não der tempo, o heartbeat para e
 // a trava vira órfã assumível com confirmação na próxima abertura.
-const releaseOnClose = () => { store?.releaseLock(owner).catch(() => {}); };
+const releaseOnClose = () => { lockWaitToken++; store?.releaseLock(owner).catch(() => {}); };
 window.addEventListener('pagehide', releaseOnClose);
 window.addEventListener('beforeunload', releaseOnClose);
 render();

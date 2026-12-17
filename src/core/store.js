@@ -8,8 +8,11 @@ export class SaveError extends Error {}
 export class LockError extends Error {
   // stale=true: trava órfã (sem heartbeat recente) — assumir exige
   // confirmação explícita do autor. stale=false: sessão viva, bloqueia.
-  constructor(message, { stale = false, lock = null } = {}) {
+  constructor(message, { stale = false, lock = null, retryAfterMs = null } = {}) {
     super(message); this.stale = stale; this.lock = lock;
+    // retryAfterMs: quanto falta para a trava viva virar órfã (polimento
+    // da contagem regressiva); null quando não se aplica.
+    this.retryAfterMs = retryAfterMs;
   }
 }
 export class ConflictError extends Error {}
@@ -21,6 +24,15 @@ export class ConflictError extends Error {}
 export const LOCK_HEARTBEAT_MS = 10_000;
 export const LOCK_STALE_AFTER_MS = 35_000;
 
+// Quanto falta (ms) para a trava virar órfã, a partir do último heartbeat.
+// 0 = já órfã (ou sem sinal válido); usado pela contagem regressiva da UI.
+export function lockRetryAfterMs(lock, now = Date.now(),
+  staleAfterMs = LOCK_STALE_AFTER_MS) {
+  const lastSeen = Date.parse(lock?.heartbeatAt || lock?.at || '');
+  if (Number.isNaN(lastSeen)) return 0;
+  return Math.max(0, staleAfterMs - (now - lastSeen) + 1);
+}
+
 // Adaptador de arquivos mínimo: read/write/rename/remove e
 // createExclusive(path, text) -> true se criou, false se já existia.
 // createExclusive precisa ser ATÔMICO (wx em disco; check-and-set sem
@@ -28,7 +40,7 @@ export const LOCK_STALE_AFTER_MS = 35_000;
 export class ProjectStore {
   constructor(adapter, { path = 'book.json', lockPath = '.booklab-lock' } = {}) {
     this.adapter = adapter; this.path = path; this.lockPath = lockPath;
-    this.lastKnownHash = null;
+    this.lastKnownHash = null; this.lockOwner = null;
   }
   async #readLock() {
     const existing = await this.adapter.read(this.lockPath).catch(() => null);
@@ -40,12 +52,13 @@ export class ProjectStore {
     const at = new Date(now).toISOString();
     const payload = JSON.stringify({ owner, at, heartbeatAt: at });
     // aquisição atômica: dois processos simultâneos, só um cria a trava
-    if (await this.adapter.createExclusive(this.lockPath, payload))
-      return { tookOver: false };
+    if (await this.adapter.createExclusive(this.lockPath, payload)) {
+      this.lockOwner = owner; return { tookOver: false };
+    }
     const lock = await this.#readLock();
     if (lock && lock.owner === owner) { // mesmo dono: renova o registro
       await this.adapter.write(this.lockPath, payload);
-      return { tookOver: false };
+      this.lockOwner = owner; return { tookOver: false };
     }
     const lastSeen = Date.parse(lock?.heartbeatAt || lock?.at || '');
     const ageMs = Number.isNaN(lastSeen) ? Infinity : now - lastSeen;
@@ -53,7 +66,7 @@ export class ProjectStore {
       throw new LockError(`projeto aberto por ${lock?.owner || 'outro processo'} ` +
         `desde ${lock?.at || 'horário desconhecido'} (sessão ativa); ` +
         'feche lá antes de editar aqui (escritor único).',
-        { stale: false, lock });
+        { stale: false, lock, retryAfterMs: lockRetryAfterMs(lock, now, staleAfterMs) });
     // trava órfã: só assume com confirmação explícita do autor
     const confirmed = typeof confirmTakeover === 'function'
       ? await confirmTakeover(lock) : confirmTakeover === true;
@@ -67,6 +80,7 @@ export class ProjectStore {
       previousAt: lock?.at || null, at };
     await this.adapter.write(this.lockPath,
       JSON.stringify({ owner, at, heartbeatAt: at, takeover }));
+    this.lockOwner = owner;
     return { tookOver: true, takeover };
   }
   // Renova o heartbeat; se a trava não é mais nossa, erro visível.
@@ -76,6 +90,7 @@ export class ProjectStore {
       throw new LockError('a trava de escritor não é mais desta sessão ' +
         `(dono atual: ${lock?.owner || 'nenhum'}). Pare de editar e ` +
         'reabra a pasta antes de salvar.', { stale: false, lock });
+    this.lockOwner = owner;
     const heartbeatAt = new Date(now).toISOString();
     await this.adapter.write(this.lockPath,
       JSON.stringify({ ...lock, heartbeatAt }));
@@ -85,6 +100,7 @@ export class ProjectStore {
     const lock = await this.#readLock();
     if (lock && lock.owner === owner)
       await this.adapter.remove(this.lockPath);
+    if (this.lockOwner === owner) this.lockOwner = null;
   }
   async load() {
     const text = await this.adapter.read(this.path);
@@ -92,6 +108,15 @@ export class ProjectStore {
     return parseProject(text);
   }
   async save(project) {
+    // P2 (Codex, PR #3): sessão que perdeu a trava (aba suspensa, outra
+    // assumiu) nunca grava — autosave sem ser dona geraria conflito/perda.
+    if (this.lockOwner) {
+      const lock = await this.#readLock();
+      if (!lock || lock.owner !== this.lockOwner)
+        throw new LockError('a trava de escritor não é mais desta sessão ' +
+          `(dono atual: ${lock?.owner || 'nenhum'}). Nada foi gravado: ` +
+          'reabra a pasta antes de salvar.', { stale: false, lock });
+    }
     const text = serializeProject(project);
     // conflito: o arquivo mudou desde a leitura (ex.: sincronização do Drive)
     const current = await this.adapter.read(this.path).catch(() => null);

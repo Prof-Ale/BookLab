@@ -44,22 +44,39 @@ projeto existente. Correção na mesma PR #3, sem merge, autorizada por Alê:
 - Regressões em `tests/save-initial-p1.test.js`: recusa + edição +
   autosave deixam o arquivo original byte a byte intacto (hash conferido).
 
-## Pendência registrada: polimento da mensagem de trava (decisão de Alê, 2026-12-17)
+## Findings da revisão final + polimento (2026-12-17)
 
-Alê provou a Etapa 1 na máquina dele (projeto limpo aberto no hangar do
-Drive, autosave e trava ativos, fechar/reabrir com sucesso) e autorizou o
-merge da PR #3 como está, com este polimento registrado para depois:
-quando a reabertura encontra a trava ainda "viva" (sessão anterior fechou
-há menos de 35s e o heartbeat não envelheceu), a mensagem "sessão ativa"
-deve dizer quanto tempo falta e se resolver sozinha — contagem regressiva
-e rechecagem automática, sem exigir novo clique no seletor de pasta.
-Segurança atual está correta; falta só a comunicação. Fazer em PR própria,
-com regressão do caso (fechar e reabrir rápido).
+Alê provou a Etapa 1 na máquina dele e autorizou o merge; a revisão
+externa (Codex) no head final achou dois defeitos reais e o merge foi
+pausado. Alê decidiu: "Corrigir os 2 e já faça o polimento".
+
+- **P1 — importar sobre pasta aberta**: importar outro `book.json` com
+  uma pasta aberta mantinha o autosave ligado na pasta anterior, que
+  receberia o projeto importado na próxima edição. Correção: importar
+  (após parse válido) desliga store/trava/heartbeat/autosave da pasta
+  anterior antes de trocar o projeto, com aviso de que o importado
+  ainda não está salvo em pasta.
+- **P2 — aba que perdeu a trava**: aba suspensa por mais de 35s podia
+  perder a trava para outra e continuar com autosave ativo. Correção:
+  heartbeat recusado desliga autosave e heartbeat com erro visível
+  orientando reabrir a pasta; no núcleo, `save()` de sessão que não é
+  mais dona da trava recusa sem gravar.
+- **Polimento da contagem regressiva** (antes adiado, agora feito):
+  reabertura rápida que encontra a trava ainda "viva" mostra quanto
+  falta para ela virar órfã e recheca automaticamente com o mesmo
+  handle, sem novo seletor de pasta; ao virar órfã, assumir continua
+  exigindo confirmação explícita. Se o heartbeat renovar (outra aba
+  viva de verdade), a espera desiste após ~40s com a mensagem original.
+  Trocar de projeto ou fechar a aba cancela a espera.
+- Regressões em `tests/import-lock-polish.test.js` (4 testes): pasta
+  anterior byte a byte intacta após importar/editar, sessão sem trava
+  não grava, `retryAfterMs` da contagem e rechecagem encontrando a
+  órfã sem assumir sem confirmação.
 
 Limites honestos: a trava via Drive vale após o arquivo de trava sincronizar
 — heartbeat e órfã também só valem após a sincronização entre máquinas
 (conflito por hash segue a segunda defesa); reabrir em menos de 35s após
-fechar sem liberação ainda encontra a trava "viva" e bloqueia até ela
-envelhecer; rename sem `handle.move()` copia e remove; instalador Tauri só
+fechar sem liberação encontra a trava "viva" e aguarda a contagem
+regressiva (até ~35s) antes de pedir confirmação para assumir; rename sem `handle.move()` copia e remove; instalador Tauri só
 depois de abrir/salvar pasta provado na máquina do autor. Sem CI (app
 Muse sem permissão de Workflows).
