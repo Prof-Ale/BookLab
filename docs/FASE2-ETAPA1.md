@@ -44,6 +44,18 @@ projeto existente. Correção na mesma PR #3, sem merge, autorizada por Alê:
 - Regressões em `tests/save-initial-p1.test.js`: recusa + edição +
   autosave deixam o arquivo original byte a byte intacto (hash conferido).
 
+## Pendência registrada: polimento da mensagem de trava (decisão de Alê, 2026-12-17)
+
+Alê provou a Etapa 1 na máquina dele (projeto limpo aberto no hangar do
+Drive, autosave e trava ativos, fechar/reabrir com sucesso) e autorizou o
+merge da PR #3 como está, com este polimento registrado para depois:
+quando a reabertura encontra a trava ainda "viva" (sessão anterior fechou
+há menos de 35s e o heartbeat não envelheceu), a mensagem "sessão ativa"
+deve dizer quanto tempo falta e se resolver sozinha — contagem regressiva
+e rechecagem automática, sem exigir novo clique no seletor de pasta.
+Segurança atual está correta; falta só a comunicação. Fazer em PR própria,
+com regressão do caso (fechar e reabrir rápido).
+
 Limites honestos: a trava via Drive vale após o arquivo de trava sincronizar
 — heartbeat e órfã também só valem após a sincronização entre máquinas
 (conflito por hash segue a segunda defesa); reabrir em menos de 35s após
