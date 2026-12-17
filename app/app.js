@@ -2,7 +2,7 @@
 // arquivo: a fonte da verdade é a pasta do projeto (ver docs/MVP.md).
 import { parseProject, importBook1, serializeProject, takeSnapshot,
   restoreSnapshot, createCleanProject } from '../src/core/project.js';
-import { ProjectStore } from '../src/core/store.js';
+import { ProjectStore, LockError, LOCK_HEARTBEAT_MS } from '../src/core/store.js';
 import { FsAccessAdapter, fsAccessSupported }
   from '../src/browser/fs-access-adapter.js';
 import { compileBatch, applyBatchResponse } from '../src/core/batches.js';
@@ -12,7 +12,7 @@ import { continuityReport } from '../src/core/continuity.js';
 
 const $ = id => document.getElementById(id);
 let project = createCleanProject(), currentId = project.chapters[0].id, lastBatch = null;
-let store = null, saveTimer = null;
+let store = null, saveTimer = null, heartbeatTimer = null;
 const owner = `booklab-${Math.random().toString(36).slice(2, 8)}`;
 const status = msg => { $('status').textContent = msg; };
 const chapter = () => project.chapters.find(c => c.id === currentId);
@@ -63,6 +63,35 @@ async function hangarSave(initial = false) {
 }
 const scheduleSave = () => { if (!store) return;
   clearTimeout(saveTimer); saveTimer = setTimeout(() => hangarSave(), 800); };
+// Heartbeat: enquanto a aba vive, a trava é renovada; aba fechada para de
+// renovar e a trava vira órfã assumível com confirmação (nunca tranca o autor).
+const startHeartbeat = () => {
+  clearInterval(heartbeatTimer);
+  heartbeatTimer = setInterval(() => {
+    store?.heartbeatLock(owner).catch(err =>
+      status(`ATENÇÃO: ${err.message}`));
+  }, LOCK_HEARTBEAT_MS);
+};
+const detachStore = () => { // trocar de projeto solta a trava anterior
+  clearInterval(heartbeatTimer); heartbeatTimer = null;
+  store?.releaseLock(owner).catch(() => {}); store = null;
+};
+// Adquire a trava; trava órfã só é assumida com clique explícito do autor.
+async function acquireWithTakeover(candidate) {
+  try { return await candidate.acquireLock(owner); }
+  catch (err) {
+    if (!(err instanceof LockError) || !err.stale) throw err;
+    const ok = window.confirm(
+      `A sessão anterior (${err.lock?.owner || 'desconhecida'}) parece ` +
+      'encerrada e deixou a trava do projeto.\n\n' +
+      'Assumir o projeto nesta aba? A troca fica registrada na trava. ' +
+      'Se outra aba estiver aberta editando, cancele e feche lá primeiro.');
+    if (!ok) throw new Error('trava órfã não assumida (cancelado pelo autor).');
+    const r = await candidate.acquireLock(owner, { confirmTakeover: true });
+    status(`Trava órfã assumida de ${r.takeover.from}; troca registrada.`);
+    return r;
+  }
+}
 
 $('editor').addEventListener('input', () => { saveEditor(); scheduleSave(); });
 $('snapshot').onclick = () => { saveEditor();
@@ -102,13 +131,13 @@ $('importar').addEventListener('change', async ev => {
 $('novo-projeto').onclick = () => {
   project = createCleanProject({ title: $('novo-titulo').value,
     author: $('novo-autor').value, thesis: $('nova-tese').value });
-  currentId = project.chapters[0].id; lastBatch = null; store = null; render();
+  currentId = project.chapters[0].id; lastBatch = null; detachStore(); render();
   status(`Projeto limpo criado: ${project.title}. Sem metadados do exemplo. Salve na pasta para guardar.`);
 };
 $('exemplo').onclick = () => fetch('../examples/projeto-exemplo/book.json')
   .then(r => r.text()).then(text => {
     project = parseProject(text); currentId = project.chapters[0].id;
-    lastBatch = null; store = null; render();
+    lastBatch = null; detachStore(); render();
     status('Exemplo fictício carregado (não é o seu livro).');
   }).catch(err => status(`Erro ao carregar exemplo: ${err.message}`));
 const pickFolder = async () => {
@@ -122,10 +151,12 @@ $('abrir-pasta').onclick = async () => {
   try {
     const dir = await pickFolder(); if (!dir) return;
     const candidate = new ProjectStore(new FsAccessAdapter(dir));
-    await candidate.acquireLock(owner);
+    detachStore(); // solta a pasta anterior antes de travar a nova
+    await acquireWithTakeover(candidate);
     try { project = await candidate.load(); }
     catch (err) { await candidate.releaseLock(owner); throw err; }
-    store = candidate; currentId = project.chapters[0]?.id; lastBatch = null; render();
+    store = candidate; startHeartbeat();
+    currentId = project.chapters[0]?.id; lastBatch = null; render();
     status(`Pasta aberta: ${project.title}. Autosave ligado, trava de escritor ativa.`);
   } catch (err) { status(`Não abriu a pasta: ${err.message}`); }
 };
@@ -134,10 +165,15 @@ $('salvar-pasta').onclick = async () => {
     if (!store) {
       const dir = await pickFolder(); if (!dir) return;
       store = new ProjectStore(new FsAccessAdapter(dir));
-      await store.acquireLock(owner);
+      await acquireWithTakeover(store);
+      startHeartbeat();
       await hangarSave(true);
     } else await hangarSave();
   } catch (err) { status(`NÃO SALVOU: ${err.message}`); }
 };
-window.addEventListener('beforeunload', () => { store?.releaseLock(owner); });
+// Liberação ao fechar (best-effort): se não der tempo, o heartbeat para e
+// a trava vira órfã assumível com confirmação na próxima abertura.
+const releaseOnClose = () => { store?.releaseLock(owner).catch(() => {}); };
+window.addEventListener('pagehide', releaseOnClose);
+window.addEventListener('beforeunload', releaseOnClose);
 render();
