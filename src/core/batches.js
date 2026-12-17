@@ -60,6 +60,9 @@ export function compileBatch(project, { chapterId, objective = '',
   ].filter(Boolean).join('\n');
   return { id, kind, chapterId, range, checksum, protectedSpans,
     sentTextHash: sha256Hex(sentText),
+    // hash do capítulo INTEIRO ao compilar: o lote de seção (sem range)
+    // também rejeita se o capítulo foi editado depois (homologação 2026-12-17)
+    chapterHash: sha256Hex(chapter.markdown),
     contextSlices: slices.map(({ label, truncated }) => ({ label, truncated })),
     prompt, createdAt: new Date().toISOString(), status: 'pendente' };
 }
@@ -92,9 +95,24 @@ export function validateResponse(batch, responseText) {
 // diverge do enviado e a resposta é REJEITADA — nunca aplicada em offsets
 // velhos sobre texto novo.
 export function applyBatchResponse(project, batch, responseText) {
+  // Idempotência: lote já aplicado nunca anexa de novo em silêncio
+  // (homologação 2026-12-17: reaplicar duplicou o capítulo 233→474 palavras).
+  // O registro vive no projeto e sobrevive a exportar/importar.
+  if (batch.status === 'aplicado' ||
+      (project.appliedBatchIds || []).includes(batch.id))
+    throw new BatchError(`lote ${batch.id} já foi aplicado — reaplicar ` +
+      'duplicaria o conteúdo. Nada foi aplicado: compile um lote novo ' +
+      'se quiser outra rodada.');
   const { content } = validateResponse(batch, responseText);
   const chapter = project.chapters.find(c => c.id === batch.chapterId);
   if (!chapter) throw new BatchError(`capítulo não encontrado: ${batch.chapterId}`);
+  if (!batch.range) {
+    // Lote de seção: sem intervalo, a trava é o hash do capítulo inteiro.
+    if (!batch.chapterHash || sha256Hex(chapter.markdown) !== batch.chapterHash)
+      throw new BatchError('o capítulo foi editado depois de compilar este lote ' +
+        '(hash do capítulo diverge do compilado). Nada foi aplicado: ' +
+        'recompile o lote sobre o texto atual.');
+  }
   if (batch.range) {
     const { start, end } = batch.range;
     const current = chapter.markdown.slice(start, end);
@@ -119,5 +137,6 @@ export function applyBatchResponse(project, batch, responseText) {
   }
   chapter.status = 'rascunho';
   batch.status = 'aplicado';
+  project.appliedBatchIds = [...(project.appliedBatchIds || []), batch.id];
   return chapter;
 }
