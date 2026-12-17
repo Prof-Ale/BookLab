@@ -73,6 +73,30 @@ pausado. Alê decidiu: "Corrigir os 2 e já faça o polimento".
   não grava, `retryAfterMs` da contagem e rechecagem encontrando a
   órfã sem assumir sem confirmação.
 
+## P2 corrigido: flush do autosave ao trocar de projeto (2026-12-17)
+
+A revisão externa no head seguinte achou: editar e, dentro dos 800ms
+do debounce do autosave, importar/criar projeto ou abrir outra pasta
+cancelava o save pendente sem flush — as últimas edições se perdiam
+silenciosamente. Alê decidiu corrigir e depois mergear. Correção:
+
+- Autosave virou controlador testável (`src/browser/autosave.js`):
+  debounce de 800ms, `flush()` que aguarda a gravação (inclusive
+  edição feita durante uma gravação) e só confirma se gravou; falha
+  mantém a pendência marcada, nunca some.
+- Antes de qualquer troca de projeto (importar, novo limpo, exemplo,
+  abrir outra pasta), a interface faz flush das últimas edições na
+  pasta atual. Se o flush falhar (conflito, perda de trava, erro), o
+  projeto fica na tela e a troca só acontece com confirmação explícita
+  de descarte do autor. Edição pendente após perder a trava também
+  pede confirmação antes de trocar.
+- Fechar a aba tenta gravar o pendente antes de soltar a trava
+  (best-effort: o navegador pode encerrar antes — limite declarado).
+- Regressões em `tests/autosave-flush.test.js` (4 testes): trocar
+  dentro do debounce grava a edição na pasta anterior (conteúdo
+  conferido), flush falhando mantém pendência e edição, edição
+  durante a gravação é gravada, debounce/force normais.
+
 Limites honestos: a trava via Drive vale após o arquivo de trava sincronizar
 — heartbeat e órfã também só valem após a sincronização entre máquinas
 (conflito por hash segue a segunda defesa); reabrir em menos de 35s após

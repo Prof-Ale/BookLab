@@ -9,10 +9,11 @@ import { compileBatch, applyBatchResponse } from '../src/core/batches.js';
 import { exportSectionForReview } from '../src/core/scriptalab.js';
 import { exportMarkdown, exportHtmlPrint } from '../src/core/export.js';
 import { continuityReport } from '../src/core/continuity.js';
+import { createAutosave } from '../src/browser/autosave.js';
 
 const $ = id => document.getElementById(id);
 let project = createCleanProject(), currentId = project.chapters[0].id, lastBatch = null;
-let store = null, saveTimer = null, heartbeatTimer = null, lockWaitToken = 0;
+let store = null, heartbeatTimer = null, lockWaitToken = 0;
 const owner = `booklab-${Math.random().toString(36).slice(2, 8)}`;
 const status = msg => { $('status').textContent = msg; };
 const chapter = () => project.chapters.find(c => c.id === currentId);
@@ -62,8 +63,32 @@ async function hangarSave(initial = false, target = store) {
     return true;
   } catch (err) { status(`NÃO SALVOU: ${err.message}`); return false; }
 }
-const scheduleSave = () => { if (!store) return;
-  clearTimeout(saveTimer); saveTimer = setTimeout(() => hangarSave(), 800); };
+const autosave = createAutosave({ delay: 800, save: () => hangarSave() });
+const scheduleSave = () => { if (store) autosave.schedule(); };
+// P2 (Codex, PR #3): trocar de projeto dentro do debounce cancelava o
+// autosave pendente e as últimas edições se perdiam. Antes de qualquer
+// troca, flush aguardando a gravação; se falhar, o projeto fica na tela
+// e só troca com confirmação explícita de descarte do autor.
+async function flushBeforeSwitch() {
+  saveEditor();
+  if (!autosave.pending) return true;
+  if (!store) { // perdeu a trava: edição pendente sem pasta para gravar
+    const discard = window.confirm(
+      'Há edições não salvas (a trava foi perdida e o autosave está ' +
+      'desligado).\n\nTrocar de projeto mesmo assim, descartando ' +
+      'essas edições? Cancelar mantém o projeto atual na tela.');
+    if (discard) autosave.cancel();
+    return discard;
+  }
+  status('Salvando as últimas edições antes de trocar de projeto…');
+  if (await autosave.flush()) return true;
+  const discard = window.confirm(
+    'NÃO SALVOU as últimas edições na pasta atual (veja a mensagem de ' +
+    'erro).\n\nTrocar de projeto mesmo assim, descartando essas ' +
+    'edições? Cancelar mantém o projeto atual na tela.');
+  if (discard) autosave.cancel();
+  return discard;
+}
 // Heartbeat: enquanto a aba vive, a trava é renovada; aba fechada para de
 // renovar e a trava vira órfã assumível com confirmação (nunca tranca o autor).
 const startHeartbeat = () => {
@@ -74,17 +99,19 @@ const startHeartbeat = () => {
       // Perdeu a trava (aba suspensa, outra assumiu): autosave e heartbeat
       // desligam na hora — nenhuma gravação sem ser dona (P2 Codex).
       if (err instanceof LockError) {
-        detachStore(current);
+        detachStore(current, { keepPending: true });
         status(`ATENÇÃO: ${err.message} Autosave desligado; ` +
           'reabra a pasta para voltar a editar com segurança.');
       } else status(`ATENÇÃO: ${err.message}`);
     });
   }, LOCK_HEARTBEAT_MS);
 };
-const detachStore = (target = store) => { // solta trava/heartbeat/autosave
+const detachStore = (target = store, { keepPending = false } = {}) => {
   lockWaitToken++; // cancela contagem regressiva/rechecagem pendente
   clearInterval(heartbeatTimer); heartbeatTimer = null;
-  clearTimeout(saveTimer); saveTimer = null;
+  // keepPending: perdeu a trava — a edição continua marcada como não
+  // salva para a próxima troca pedir confirmação, nunca some calada.
+  if (!keepPending && (!target || target === store)) autosave.cancel();
   target?.releaseLock(owner).catch(() => {});
   if (store === target) store = null;
 };
@@ -160,7 +187,12 @@ $('importar').addEventListener('change', async ev => {
       : parseProject(JSON.stringify(data));
     // P1 (Codex, PR #3): importar troca o projeto da tela — a pasta
     // anterior precisa desligar ANTES, senão o autosave gravaria o
-    // projeto importado sobre ela. Só desliga após parse válido.
+    // projeto importado sobre ela. Só desliga após parse válido e
+    // após o flush das últimas edições (P2 do debounce).
+    if (!await flushBeforeSwitch()) {
+      status('Importação cancelada: o projeto atual continua na tela ' +
+        'para você salvar as últimas edições.'); return;
+    }
     detachStore();
     project = imported;
     currentId = project.chapters[0]?.id; lastBatch = null; render();
@@ -169,15 +201,22 @@ $('importar').addEventListener('change', async ev => {
   } catch (err) { status(`Importação recusada: ${err.message}`); }
 });
 
-$('novo-projeto').onclick = () => {
+$('novo-projeto').onclick = async () => {
+  if (!await flushBeforeSwitch()) {
+    status('Projeto atual mantido: salve as últimas edições antes de criar outro.'); return;
+  }
   project = createCleanProject({ title: $('novo-titulo').value,
     author: $('novo-autor').value, thesis: $('nova-tese').value });
   currentId = project.chapters[0].id; lastBatch = null; detachStore(); render();
   status(`Projeto limpo criado: ${project.title}. Sem metadados do exemplo. Salve na pasta para guardar.`);
 };
 $('exemplo').onclick = () => fetch('../examples/projeto-exemplo/book.json')
-  .then(r => r.text()).then(text => {
-    project = parseProject(text); currentId = project.chapters[0].id;
+  .then(r => r.text()).then(async text => {
+    const exemplo = parseProject(text);
+    if (!await flushBeforeSwitch()) {
+      status('Projeto atual mantido: salve as últimas edições antes de carregar o exemplo.'); return;
+    }
+    project = exemplo; currentId = project.chapters[0].id;
     lastBatch = null; detachStore(); render();
     status('Exemplo fictício carregado (não é o seu livro).');
   }).catch(err => status(`Erro ao carregar exemplo: ${err.message}`));
@@ -192,6 +231,10 @@ $('abrir-pasta').onclick = async () => {
   try {
     const dir = await pickFolder(); if (!dir) return;
     const candidate = new ProjectStore(new FsAccessAdapter(dir));
+    if (!await flushBeforeSwitch()) {
+      status('Abertura cancelada: o projeto atual continua na tela ' +
+        'para você salvar as últimas edições.'); return;
+    }
     detachStore(); // solta a pasta anterior antes de travar a nova
     await acquireWithTakeover(candidate);
     try { project = await candidate.load(); }
@@ -213,12 +256,20 @@ $('salvar-pasta').onclick = async () => {
       if (await hangarSave(true, candidate)) {
         store = candidate; startHeartbeat();
       } else detachStore(candidate);
-    } else await hangarSave();
+    } else await autosave.flush({ force: true });
   } catch (err) { status(`NÃO SALVOU: ${err.message}`); }
 };
 // Liberação ao fechar (best-effort): se não der tempo, o heartbeat para e
 // a trava vira órfã assumível com confirmação na próxima abertura.
-const releaseOnClose = () => { lockWaitToken++; store?.releaseLock(owner).catch(() => {}); };
+const releaseOnClose = () => {
+  lockWaitToken++;
+  // Best-effort: tenta gravar o pendente antes de soltar a trava. O
+  // navegador pode encerrar antes — limite declarado; a trava órfã
+  // continua assumível com confirmação na próxima abertura.
+  if (store && autosave.pending)
+    void autosave.flush().finally(() => store?.releaseLock(owner).catch(() => {}));
+  else store?.releaseLock(owner).catch(() => {});
+};
 window.addEventListener('pagehide', releaseOnClose);
 window.addEventListener('beforeunload', releaseOnClose);
 render();
