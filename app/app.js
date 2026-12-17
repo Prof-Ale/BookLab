@@ -11,6 +11,7 @@ import { exportMarkdown, exportHtmlPrint } from '../src/core/export.js';
 import { continuityReport } from '../src/core/continuity.js';
 import { createAutosave } from '../src/browser/autosave.js';
 import { createOperationGuard } from '../src/browser/operation-guard.js';
+import { restorePreviousStore as restorePrevious } from '../src/browser/previous-store.js';
 
 const $ = id => document.getElementById(id);
 let project = createCleanProject(), currentId = project.chapters[0].id, lastBatch = null;
@@ -134,23 +135,23 @@ const detachStore = (target = store, { keepPending = false } = {}) => {
   // pasta: a candidata só adquire depois que a anterior soltou).
   return target?.releaseLock(target.lockOwner || owner).catch(() => {});
 };
-// Restaura a store anterior após abertura que falhou/cancelou com ela
-// já desligada (reabertura da mesma pasta): readquire a trava, religa
-// heartbeat/autosave e agenda pendências — o projeto da tela nunca fica
-// sem autosave em silêncio (P2 Codex, PR #3).
-async function restorePreviousStore(previous, previousOwner) {
-  if (!previous || store === previous) return true;
-  try { await previous.acquireLock(previousOwner); }
-  catch (err) {
-    // Trava órfã ainda em nome da sessão anterior: reassumir é seguro.
-    if (!(err instanceof LockError) || !err.stale ||
-        err.lock?.owner !== previousOwner) return false;
-    try { await previous.acquireLock(previousOwner, { confirmTakeover: true }); }
-    catch { return false; }
-  }
-  store = previous; startHeartbeat();
-  if (autosave.pending) autosave.schedule();
-  return true;
+// Restaura a store anterior após abertura que falhou/cancelou/foi
+// superada com ela já desligada (reabertura da mesma pasta): readquire
+// a trava, religa heartbeat/autosave e agenda pendências — o projeto
+// da tela nunca fica sem autosave em silêncio, e a restauração nunca
+// rouba a store nem se religa ao projeto de uma ação vencedora
+// (P2 Codex, PR #3; lógica em src/browser/previous-store.js).
+async function restorePreviousStore(previous, previousOwner, expectedProject = null) {
+  const { restored } = await restorePrevious({
+    previous, previousOwner, expectedProject,
+    getStore: () => store, setStore: s => { store = s; },
+    getProject: () => project,
+    onRestored: () => {
+      startHeartbeat();
+      if (autosave.pending) autosave.schedule();
+    },
+  });
+  return restored;
 }
 // Adquire a trava; trava órfã só é assumida com clique explícito do autor.
 // Polimento: trava ainda "viva" (reabertura rápida, <35s) mostra contagem
@@ -292,6 +293,18 @@ $('abrir-pasta').onclick = async () => {
   const candidateOwner = `${owner}-${token}`;
   let candidate = null, candidateAcquired = false;
   let previous = null, previousOwner = null, previousDetached = false;
+  let projectBefore = null;
+  // Toda saída após desligar a anterior (falha, cancelamento ou
+  // operação superada por outra ação) restaura a store dela — ou
+  // confirma que a vencedora assumiu — antes de retornar. Retornar
+  // sem restaurar deixava o projeto sem autosave em silêncio quando
+  // a ação nova também falhava (P2 Codex, PR #3).
+  const restoreDetached = async () => {
+    if (!previousDetached || !previous) return true;
+    const restored = await restorePreviousStore(previous, previousOwner, projectBefore);
+    if (restored) previousDetached = false;
+    return restored;
+  };
   try {
     const dir = await pickFolder(); if (!dir) return;
     if (!ops.isCurrent(token)) return;
@@ -308,21 +321,29 @@ $('abrir-pasta').onclick = async () => {
     // antes (a trava viva é dela), e falha depois disso a restaura.
     previous = store; previousOwner = previous?.lockOwner || owner;
     saveEditor();
-    const projectBefore = project, stateBefore = serializeProject(project);
+    projectBefore = project;
+    const stateBefore = serializeProject(project);
     const acquireOpts = { ownLockOwner: previous ? previousOwner : null,
       isCurrent: () => ops.isCurrent(token) };
     try { await acquireWithTakeover(candidate, candidateOwner, acquireOpts); }
     catch (err) {
       if (!err.ownLock || !previous || !ops.isCurrent(token)) throw err;
-      await detachStore(previous); previousDetached = true;
-      if (!ops.isCurrent(token)) return;
+      previousDetached = true;
+      await detachStore(previous);
+      if (!ops.isCurrent(token)) { await restoreDetached(); return; }
       await acquireWithTakeover(candidate, candidateOwner,
         { isCurrent: () => ops.isCurrent(token) });
     }
     candidateAcquired = true;
-    if (!ops.isCurrent(token)) { await candidate.releaseLock(candidateOwner); return; }
+    if (!ops.isCurrent(token)) {
+      await candidate.releaseLock(candidateOwner); candidateAcquired = false;
+      await restoreDetached(); return;
+    }
     const loaded = await candidate.load();
-    if (!ops.isCurrent(token)) { await candidate.releaseLock(candidateOwner); return; }
+    if (!ops.isCurrent(token)) {
+      await candidate.releaseLock(candidateOwner); candidateAcquired = false;
+      await restoreDetached(); return;
+    }
     // Mudança feita enquanto a pasta abria (edição, snapshot, lote)
     // pertence ao projeto anterior: com a store anterior ainda ligada,
     // grava nela; só pede descarte se não der para gravar. Nunca some
@@ -332,15 +353,17 @@ $('abrir-pasta').onclick = async () => {
       serializeProject(project) !== stateBefore;
     if (changed && previous && !previousDetached && store === previous)
       changed = !await autosave.flush();
-    if (!ops.isCurrent(token)) { await candidate.releaseLock(candidateOwner); return; }
+    if (!ops.isCurrent(token)) {
+      await candidate.releaseLock(candidateOwner); candidateAcquired = false;
+      await restoreDetached(); return;
+    }
     if (changed && !window.confirm(
       'Você alterou o projeto anterior enquanto a pasta abria e essas ' +
       'alterações não foram salvas.\n\n' +
       'Abrir a pasta mesmo assim, descartando essas alterações? ' +
       'Cancelar mantém o projeto anterior na tela, com o autosave dele.')) {
       await candidate.releaseLock(candidateOwner); candidateAcquired = false;
-      const restored = !previousDetached ||
-        await restorePreviousStore(previous, previousOwner);
+      const restored = await restoreDetached();
       status(restored
         ? 'Abertura cancelada: projeto anterior mantido na tela, ' +
           'autosave ligado — as alterações pendentes serão gravadas.'
@@ -350,26 +373,31 @@ $('abrir-pasta').onclick = async () => {
       return;
     }
     if (changed) autosave.cancel(); // descarte confirmado pelo autor
-    if (previous && !previousDetached) detachStore(previous);
+    // Desliga quem estiver ligada (anterior, ou anterior restaurada por
+    // uma operação superada) antes de a candidata assumir — nenhuma
+    // trava/heartbeat fica órfã atrás da troca.
+    if (store && store !== candidate) detachStore(store);
     project = loaded; store = candidate; startHeartbeat();
     currentId = project.chapters[0]?.id; lastBatch = null; render();
     status(`Pasta aberta: ${project.title}. Autosave ligado, trava de escritor ativa.`);
   } catch (err) {
     if (candidateAcquired && candidate)
       await candidate.releaseLock(candidateOwner).catch(() => {});
-    if (!ops.isCurrent(token)) return;
     // Falha com a anterior já desligada (mesma pasta): restaura store,
-    // heartbeat e pendências antes de avisar — nada fica sem autosave
-    // em silêncio (P2 Codex, PR #3).
+    // heartbeat e pendências mesmo se esta operação foi superada —
+    // nada fica sem autosave em silêncio (P2 Codex, PR #3).
+    const restored = await restoreDetached();
+    if (!ops.isCurrent(token)) return;
     let aviso = '';
     if (previousDetached && previous)
-      aviso = await restorePreviousStore(previous, previousOwner)
-        ? ' Projeto anterior mantido na tela, autosave religado.'
-        : ' ATENÇÃO: projeto anterior mantido na tela, mas NÃO foi ' +
-          'possível religar o autosave dele — reabra a pasta dele ' +
-          'para salvar as alterações pendentes.';
-    else if (previous)
+      aviso = ' ATENÇÃO: projeto anterior mantido na tela, mas NÃO foi ' +
+        'possível religar o autosave dele — reabra a pasta dele ' +
+        'para salvar as alterações pendentes.';
+    else if (restored && previous)
       aviso = ' Projeto anterior mantido na tela, autosave ligado.';
+    else if (!store)
+      aviso = ' ATENÇÃO: o projeto da tela está SEM autosave — ' +
+        'abra ou salve numa pasta para guardar as alterações.';
     status(`Não abriu a pasta: ${err.message}${aviso}`);
   }
 };
@@ -391,6 +419,10 @@ $('salvar-pasta').onclick = async () => {
         const saved = await hangarSave(true, candidate);
         if (!ops.isCurrent(token)) { detachStore(candidate); return; }
         if (saved) {
+          // Uma store pode ter sido religada durante a gravação
+          // (restauração de operação superada): desliga antes de a
+          // candidata assumir, sem deixar trava/heartbeat órfãos.
+          if (store && store !== candidate) detachStore(store);
           store = candidate; startHeartbeat();
           // Edições feitas durante a primeira gravação ficaram marcadas
           // como pendentes: agenda a gravação delas agora (P2 Codex).

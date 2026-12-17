@@ -161,3 +161,21 @@ auditoria preventiva de todos os caminhos assíncronos de troca
 
 Regressões determinísticas em `tests/switch-transaction.test.js`
 (5 testes). Suíte: 50/50.
+
+## P2 corrigido: operação superada restaura a anterior (2026-12-17)
+
+Revisão do Codex sobre `12a10c5` achou o último irmão da família:
+reabrir a mesma pasta desligava a store anterior e, se outra ação
+começasse durante a liberação, a operação superada retornava sem
+restaurá-la — se a ação nova também falhasse, o projeto ficava na
+tela sem autosave, em silêncio. Agora toda saída após o detach
+(falha, cancelamento ou operação superada, em qualquer etapa)
+restaura a store anterior antes de retornar, via
+`src/browser/previous-store.js`: a restauração nunca rouba a store
+de uma ação vencedora nem se religa ao projeto novo dela (o autosave
+gravaria o projeto novo sobre a pasta antiga); se não der para
+religar, o aviso diz explicitamente que o projeto está sem autosave.
+Irmãos da auditoria: abertura/salvamento que assumem desligam antes
+qualquer store religada por operação superada, sem trava/heartbeat
+órfãos. Regressões determinísticas em
+`tests/previous-store-restore.test.js` (4 testes). Suíte: 54/54.
