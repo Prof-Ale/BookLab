@@ -1,14 +1,19 @@
 // Interface local mínima do MVP. Estado em memória + importar/exportar
 // arquivo: a fonte da verdade é a pasta do projeto (ver docs/MVP.md).
 import { parseProject, importBook1, serializeProject, takeSnapshot,
-  restoreSnapshot } from '../src/core/project.js';
+  restoreSnapshot, createCleanProject } from '../src/core/project.js';
+import { ProjectStore } from '../src/core/store.js';
+import { FsAccessAdapter, fsAccessSupported }
+  from '../src/browser/fs-access-adapter.js';
 import { compileBatch, applyBatchResponse } from '../src/core/batches.js';
 import { exportSectionForReview } from '../src/core/scriptalab.js';
 import { exportMarkdown, exportHtmlPrint } from '../src/core/export.js';
 import { continuityReport } from '../src/core/continuity.js';
 
 const $ = id => document.getElementById(id);
-let project = null, currentId = null, lastBatch = null;
+let project = createCleanProject(), currentId = project.chapters[0].id, lastBatch = null;
+let store = null, saveTimer = null;
+const owner = `booklab-${Math.random().toString(36).slice(2, 8)}`;
 const status = msg => { $('status').textContent = msg; };
 const chapter = () => project.chapters.find(c => c.id === currentId);
 const download = (name, text, type = 'text/plain') => {
@@ -36,7 +41,7 @@ function render() {
     b.type = 'button';
     b.textContent = `Restaurar: ${s.reason} (${s.hash.slice(0, 8)})`;
     b.onclick = () => { restoreSnapshot(project, s.id);
-      currentId = project.chapters[0]?.id; render(); status('Snapshot restaurado.'); };
+      currentId = project.chapters[0]?.id; render(); scheduleSave(); status('Snapshot restaurado.'); };
     li.append(b); $('snapshots').append(li);
   }
   const r = continuityReport(project);
@@ -47,10 +52,21 @@ function render() {
   ].join(' · ') || 'Nenhuma pendência.';
 }
 const saveEditor = () => { if (chapter()) chapter().markdown = $('editor').value; };
+async function hangarSave(initial = false) {
+  if (!store) return;
+  saveEditor();
+  try {
+    status('Salvando na pasta…');
+    const hash = initial ? await store.saveInitial(project) : await store.save(project);
+    status(`Salvo na pasta às ${new Date().toLocaleTimeString('pt-BR')} (hash ${hash.slice(0, 8)}).`);
+  } catch (err) { status(`NÃO SALVOU: ${err.message}`); }
+}
+const scheduleSave = () => { if (!store) return;
+  clearTimeout(saveTimer); saveTimer = setTimeout(() => hangarSave(), 800); };
 
-$('editor').addEventListener('input', () => { saveEditor(); });
+$('editor').addEventListener('input', () => { saveEditor(); scheduleSave(); });
 $('snapshot').onclick = () => { saveEditor();
-  takeSnapshot(project, 'manual'); render(); status('Snapshot guardado com hash.'); };
+  takeSnapshot(project, 'manual'); render(); scheduleSave(); status('Snapshot guardado com hash.'); };
 $('compilar').onclick = () => { saveEditor();
   lastBatch = compileBatch(project, { chapterId: currentId,
     objective: chapter().objective || `escrever/revisar “${chapter().title}”` });
@@ -58,7 +74,7 @@ $('compilar').onclick = () => { saveEditor();
   status(`Lote ${lastBatch.id} compilado. Copie para a LLM e cole a resposta aqui.`); };
 $('aplicar').onclick = () => {
   if (!lastBatch) return status('Compile um lote antes de aplicar resposta.');
-  try { applyBatchResponse(project, lastBatch, $('lote').value); render();
+  try { applyBatchResponse(project, lastBatch, $('lote').value); render(); scheduleSave();
     status('Resposta validada e aplicada; snapshot anterior guardado.'); }
   catch (err) { status(`Resposta rejeitada: ${err.message}`); } };
 $('scriptalab').onclick = () => { saveEditor();
@@ -83,7 +99,45 @@ $('importar').addEventListener('change', async ev => {
   } catch (err) { status(`Importação recusada: ${err.message}`); }
 });
 
-fetch('../examples/projeto-exemplo/book.json')
+$('novo-projeto').onclick = () => {
+  project = createCleanProject({ title: $('novo-titulo').value,
+    author: $('novo-autor').value, thesis: $('nova-tese').value });
+  currentId = project.chapters[0].id; lastBatch = null; store = null; render();
+  status(`Projeto limpo criado: ${project.title}. Sem metadados do exemplo. Salve na pasta para guardar.`);
+};
+$('exemplo').onclick = () => fetch('../examples/projeto-exemplo/book.json')
   .then(r => r.text()).then(text => {
-    project = parseProject(text); currentId = project.chapters[0].id; render();
+    project = parseProject(text); currentId = project.chapters[0].id;
+    lastBatch = null; store = null; render();
+    status('Exemplo fictício carregado (não é o seu livro).');
   }).catch(err => status(`Erro ao carregar exemplo: ${err.message}`));
+const pickFolder = async () => {
+  if (!fsAccessSupported()) {
+    status('Este navegador não abre pastas (File System Access). Use Chrome/Edge, ou o fallback importar/exportar JSON.');
+    return null;
+  }
+  return window.showDirectoryPicker();
+};
+$('abrir-pasta').onclick = async () => {
+  try {
+    const dir = await pickFolder(); if (!dir) return;
+    const candidate = new ProjectStore(new FsAccessAdapter(dir));
+    await candidate.acquireLock(owner);
+    try { project = await candidate.load(); }
+    catch (err) { await candidate.releaseLock(owner); throw err; }
+    store = candidate; currentId = project.chapters[0]?.id; lastBatch = null; render();
+    status(`Pasta aberta: ${project.title}. Autosave ligado, trava de escritor ativa.`);
+  } catch (err) { status(`Não abriu a pasta: ${err.message}`); }
+};
+$('salvar-pasta').onclick = async () => {
+  try {
+    if (!store) {
+      const dir = await pickFolder(); if (!dir) return;
+      store = new ProjectStore(new FsAccessAdapter(dir));
+      await store.acquireLock(owner);
+      await hangarSave(true);
+    } else await hangarSave();
+  } catch (err) { status(`NÃO SALVOU: ${err.message}`); }
+};
+window.addEventListener('beforeunload', () => { store?.releaseLock(owner); });
+render();

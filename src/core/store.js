@@ -62,6 +62,15 @@ export class ProjectStore {
     this.lastKnownHash = sha256Hex(text);
     return this.lastKnownHash;
   }
+  // Primeira gravação numa pasta: nunca sobrescreve um book.json existente
+  // que não foi carregado nesta sessão.
+  async saveInitial(project) {
+    const existing = await this.adapter.read(this.path).catch(() => null);
+    if (existing !== null)
+      throw new ConflictError(`já existe ${this.path} nesta pasta. ` +
+        'Nada foi sobrescrito: abra a pasta para carregar o projeto existente.');
+    return this.save(project);
+  }
 }
 
 // Adaptador em memória (testes e interface); quota simulável para provar
@@ -92,3 +101,4 @@ export class MemoryAdapter {
   }
   async remove(path) { this.files.delete(path); }
 }
+

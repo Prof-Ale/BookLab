@@ -9,7 +9,7 @@
 <body>
 <header>
   <h1>📚 MathLab BookLab</h1>
-  <p id="status" role="status">Projeto de exemplo carregado. A fonte da verdade é a pasta do projeto — exporte o JSON para guardar.</p>
+  <p id="status" role="status">Projeto novo limpo. Abra a pasta do projeto no seu Drive ou crie um projeto com título, autor e tese próprios.</p>
   <div class="acoes">
     <label class="botao">Importar book.json / mathlab.book/1
       <input id="importar" type="file" accept=".json,application/json" hidden>
@@ -17,6 +17,15 @@
     <button id="exportar-json" type="button">Exportar projeto (JSON)</button>
     <button id="exportar-md" type="button">Exportar Markdown</button>
     <button id="exportar-html" type="button">HTML imprimível</button>
+    <button id="abrir-pasta" type="button">Abrir pasta do projeto (Drive)</button>
+    <button id="salvar-pasta" type="button">Salvar na pasta</button>
+    <button id="exemplo" type="button">Carregar exemplo fictício</button>
+  </div>
+  <div class="acoes">
+    <input id="novo-titulo" type="text" placeholder="Título do livro" aria-label="Título do livro">
+    <input id="novo-autor" type="text" placeholder="Autor" aria-label="Autor">
+    <input id="nova-tese" type="text" placeholder="Tese (opcional)" aria-label="Tese">
+    <button id="novo-projeto" type="button">Novo projeto limpo</button>
   </div>
 </header>
 <main>

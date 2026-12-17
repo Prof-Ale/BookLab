@@ -138,3 +138,14 @@ export function parseProject(json) {
   if (errors.length) throw new Error(`projeto inválido: ${errors.join('; ')}`);
   return p; // campos desconhecidos preservados: nada é descartado aqui
 }
+
+// Fase 2 Etapa 1 — projeto novo LIMPO: título, autor e tese do autor;
+// glossário, fontes, voz, snapshots e pendências nascem vazios. Nada do
+// projeto de exemplo é herdado (achado da homologação de 2026-12-17).
+export function createCleanProject({ title = 'Sem título', author = '', thesis = '' } = {}) {
+  const project = createProject({ title: title.trim() || 'Sem título', author: author.trim() });
+  project.briefing.thesis = thesis.trim();
+  project.chapters = [{ id: newId('cap'), title: 'Capítulo 1', objective: '',
+    markdown: '', status: 'esqueleto' }];
+  return project;
+}
