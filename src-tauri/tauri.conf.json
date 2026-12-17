@@ -1,0 +1,10 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "MathLab BookLab",
+  "version": "0.1.0",
+  "identifier": "br.profale.booklab",
+  "build": { "frontendDist": "../app" },
+  "app": { "windows": [{ "title": "MathLab BookLab — Escritor Inteligente de Livros",
+    "width": 1280, "height": 800 }] },
+  "bundle": { "active": false }
+}

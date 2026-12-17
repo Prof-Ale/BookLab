@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MathLab BookLab — Escritor Inteligente de Livros</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header>
+  <h1>📚 MathLab BookLab</h1>
+  <p id="status" role="status">Projeto de exemplo carregado. A fonte da verdade é a pasta do projeto — exporte o JSON para guardar.</p>
+  <div class="acoes">
+    <label class="botao">Importar book.json / mathlab.book/1
+      <input id="importar" type="file" accept=".json,application/json" hidden>
+    </label>
+    <button id="exportar-json" type="button">Exportar projeto (JSON)</button>
+    <button id="exportar-md" type="button">Exportar Markdown</button>
+    <button id="exportar-html" type="button">HTML imprimível</button>
+  </div>
+</header>
+<main>
+  <aside>
+    <h2 id="titulo-livro"></h2>
+    <ul id="capitulos"></ul>
+    <h3>Versões (snapshots)</h3>
+    <ul id="snapshots"></ul>
+    <h3>Pendências</h3>
+    <div id="pendencias"></div>
+  </aside>
+  <section>
+    <label for="editor">Capítulo (Markdown)</label>
+    <textarea id="editor" rows="18" spellcheck="true"></textarea>
+    <div class="acoes">
+      <button id="snapshot" type="button">Guardar snapshot</button>
+      <button id="compilar" type="button">Compilar lote para LLM</button>
+      <button id="scriptalab" type="button">Exportar p/ ScriptaLab</button>
+    </div>
+    <label for="lote">Lote compilado (copie para a LLM) / resposta da LLM (cole e aplique)</label>
+    <textarea id="lote" rows="10" spellcheck="false"></textarea>
+    <div class="acoes">
+      <button id="aplicar" type="button">Validar e aplicar resposta</button>
+    </div>
+  </section>
+</main>
+<script type="module" src="app.js"></script>
+</body>
+</html>
