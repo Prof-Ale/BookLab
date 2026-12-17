@@ -95,7 +95,15 @@ export class ProjectStore {
     const text = serializeProject(project);
     // conflito: o arquivo mudou desde a leitura (ex.: sincronização do Drive)
     const current = await this.adapter.read(this.path).catch(() => null);
-    if (current !== null && this.lastKnownHash &&
+    // P1 (Codex, PR #3): arquivo existente nunca carregado nesta sessão
+    // (lastKnownHash null) jamais é sobrescrito por save()/autosave —
+    // é o caminho que contornava a recusa do saveInitial.
+    if (current !== null && !this.lastKnownHash)
+      throw new ConflictError(`já existe ${this.path} nesta pasta e ele ` +
+        'não foi carregado nesta sessão. Nada foi sobrescrito: use ' +
+        '"Abrir pasta do projeto" para o projeto existente, ou escolha ' +
+        'uma pasta vazia para salvar este projeto.');
+    if (current !== null &&
         sha256Hex(current) !== this.lastKnownHash) {
       throw new ConflictError('o arquivo mudou fora do BookLab (sincronização?). ' +
         'Nada foi sobrescrito: compare e decida antes de salvar.');
@@ -118,7 +126,9 @@ export class ProjectStore {
     const existing = await this.adapter.read(this.path).catch(() => null);
     if (existing !== null)
       throw new ConflictError(`já existe ${this.path} nesta pasta. ` +
-        'Nada foi sobrescrito: abra a pasta para carregar o projeto existente.');
+        'Nada foi sobrescrito e esta pasta não ficou ligada ao autosave: ' +
+        'use "Abrir pasta do projeto" para o projeto existente, ou ' +
+        'escolha uma pasta vazia para salvar este projeto.');
     return this.save(project);
   }
 }

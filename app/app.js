@@ -52,14 +52,15 @@ function render() {
   ].join(' · ') || 'Nenhuma pendência.';
 }
 const saveEditor = () => { if (chapter()) chapter().markdown = $('editor').value; };
-async function hangarSave(initial = false) {
-  if (!store) return;
+async function hangarSave(initial = false, target = store) {
+  if (!target) return false;
   saveEditor();
   try {
     status('Salvando na pasta…');
-    const hash = initial ? await store.saveInitial(project) : await store.save(project);
+    const hash = initial ? await target.saveInitial(project) : await target.save(project);
     status(`Salvo na pasta às ${new Date().toLocaleTimeString('pt-BR')} (hash ${hash.slice(0, 8)}).`);
-  } catch (err) { status(`NÃO SALVOU: ${err.message}`); }
+    return true;
+  } catch (err) { status(`NÃO SALVOU: ${err.message}`); return false; }
 }
 const scheduleSave = () => { if (!store) return;
   clearTimeout(saveTimer); saveTimer = setTimeout(() => hangarSave(), 800); };
@@ -72,9 +73,11 @@ const startHeartbeat = () => {
       status(`ATENÇÃO: ${err.message}`));
   }, LOCK_HEARTBEAT_MS);
 };
-const detachStore = () => { // trocar de projeto solta a trava anterior
+const detachStore = (target = store) => { // solta trava/heartbeat/autosave
   clearInterval(heartbeatTimer); heartbeatTimer = null;
-  store?.releaseLock(owner).catch(() => {}); store = null;
+  clearTimeout(saveTimer); saveTimer = null;
+  target?.releaseLock(owner).catch(() => {});
+  if (store === target) store = null;
 };
 // Adquire a trava; trava órfã só é assumida com clique explícito do autor.
 async function acquireWithTakeover(candidate) {
@@ -164,10 +167,14 @@ $('salvar-pasta').onclick = async () => {
   try {
     if (!store) {
       const dir = await pickFolder(); if (!dir) return;
-      store = new ProjectStore(new FsAccessAdapter(dir));
-      await acquireWithTakeover(store);
-      startHeartbeat();
-      await hangarSave(true);
+      // candidata só vira store ativa após a primeira gravação aceita:
+      // se saveInitial recusar (book.json existente), nada fica ligado
+      // a esta pasta — sem trava, sem heartbeat, sem autosave (P1 Codex).
+      const candidate = new ProjectStore(new FsAccessAdapter(dir));
+      await acquireWithTakeover(candidate);
+      if (await hangarSave(true, candidate)) {
+        store = candidate; startHeartbeat();
+      } else detachStore(candidate);
     } else await hangarSave();
   } catch (err) { status(`NÃO SALVOU: ${err.message}`); }
 };

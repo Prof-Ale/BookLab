@@ -28,6 +28,22 @@ recuperação. Correção na mesma PR #3, sem merge:
   continua bloqueando, mesmo com confirmação.
 - Regressões em `tests/lock-orphan.test.js` com o caso exato reproduzido.
 
+## P1 corrigido: "Salvar na pasta" sobre projeto existente (2026-12-17)
+
+Revisão externa (Codex) apontou: se a pasta escolhida em "Salvar na pasta"
+já tinha `book.json`, o `saveInitial` recusava, mas a store continuava
+ativa com `lastKnownHash=null` e o autosave seguinte sobrescrevia o
+projeto existente. Correção na mesma PR #3, sem merge, autorizada por Alê:
+
+- A pasta candidata só vira store ativa após a primeira gravação aceita;
+  na recusa, trava, heartbeat e autosave são desligados dela e o erro
+  orienta usar "Abrir pasta do projeto" ou escolher pasta vazia.
+- No núcleo, `save()` sobre `book.json` existente nunca carregado nesta
+  sessão recusa com conflito visível — nenhum caminho de autosave
+  sobrescreve projeto não carregado.
+- Regressões em `tests/save-initial-p1.test.js`: recusa + edição +
+  autosave deixam o arquivo original byte a byte intacto (hash conferido).
+
 Limites honestos: a trava via Drive vale após o arquivo de trava sincronizar
 — heartbeat e órfã também só valem após a sincronização entre máquinas
 (conflito por hash segue a segunda defesa); reabrir em menos de 35s após
