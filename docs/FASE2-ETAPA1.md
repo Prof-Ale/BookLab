@@ -104,3 +104,29 @@ fechar sem liberação encontra a trava "viva" e aguarda a contagem
 regressiva (até ~35s) antes de pedir confirmação para assumir; rename sem `handle.move()` copia e remove; instalador Tauri só
 depois de abrir/salvar pasta provado na máquina do autor. Sem CI (app
 Muse sem permissão de Workflows).
+
+## 3 P2 corrigidos: corridas assíncronas (2026-12-17)
+
+Revisão do Codex sobre `3e5b326` achou três perdas silenciosas em
+corridas assíncronas; merge pausado e Alê autorizou corrigir os três:
+
+- **Load tardio substituindo projeto novo**: abrir pasta é assíncrono e
+  outra ação de projeto durante o `load()` pendente era sobrescrita
+  pelo resultado tardio. Agora cada ação de projeto (importar, criar,
+  exemplo, abrir, salvar) recebe um token de operação
+  (`src/browser/operation-guard.js`) conferido após cada `await`;
+  operação cancelada libera a trava candidata e não toca na tela. A
+  trava candidata tem dono único por operação, para a liberação tardia
+  não derrubar a sessão vencedora. Edição feita enquanto a pasta abre
+  (projeto anterior já desligado) pede confirmação antes de descartar.
+- **Edição durante a primeira gravação**: com `store` ainda null,
+  editar não marcava pendência e a edição se perdia ao recarregar.
+  Agora marca pendência (`markPending`) e, ao ligar a store, o autosave
+  agenda a gravação dessas edições.
+- **Flushes concorrentes desencontrados**: dois `flush()` podiam se
+  desencontrar e um retornar `true` antes da última edição gravada.
+  Agora compartilham um único loop/promise que só resolve após a
+  última edição gravada; detach nunca solta a pasta no meio da escrita.
+
+Regressões determinísticas em `tests/async-races.test.js` (4 testes,
+incl. o irmão da liberação tardia). Suíte: 45/45.
