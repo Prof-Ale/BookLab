@@ -18,7 +18,6 @@ let store = null, heartbeatTimer = null, lockWaitToken = 0;
 // Token de operação: ação de projeto nova cancela abertura/salvamento
 // assíncrono anterior; resultado tardio não toca na tela (P2 Codex).
 const ops = createOperationGuard();
-let candidateSaving = false; // primeira gravação em andamento (store null)
 const owner = `booklab-${Math.random().toString(36).slice(2, 8)}`;
 const status = msg => { $('status').textContent = msg; };
 const chapter = () => project.chapters.find(c => c.id === currentId);
@@ -71,9 +70,12 @@ async function hangarSave(initial = false, target = store) {
 const autosave = createAutosave({ delay: 800, save: () => hangarSave() });
 const scheduleSave = () => {
   if (store) autosave.schedule();
-  // Edição durante a primeira gravação: marca pendência para gravar
-  // assim que a store ligar, em vez de se perder ao recarregar (P2).
-  else if (candidateSaving) autosave.markPending();
+  // Edição sem store ligada (primeira gravação em andamento, abertura
+  // de pasta falhou, trava perdida, projeto importado/novo ainda sem
+  // pasta): marca pendência — trocar de projeto pede confirmação de
+  // descarte e, ao religar uma store, a gravação é agendada. Edição
+  // nunca fica invisível para o autosave (família P2 Codex, PR #3).
+  else autosave.markPending();
 };
 // P2 (Codex, PR #3): trocar de projeto dentro do debounce cancelava o
 // autosave pendente e as últimas edições se perdiam. Antes de qualquer
@@ -117,30 +119,62 @@ const startHeartbeat = () => {
   }, LOCK_HEARTBEAT_MS);
 };
 const detachStore = (target = store, { keepPending = false } = {}) => {
-  lockWaitToken++; // cancela contagem regressiva/rechecagem pendente
-  clearInterval(heartbeatTimer); heartbeatTimer = null;
-  // keepPending: perdeu a trava — a edição continua marcada como não
-  // salva para a próxima troca pedir confirmação, nunca some calada.
-  if (!keepPending && (!target || target === store)) autosave.cancel();
-  target?.releaseLock(target.lockOwner || owner).catch(() => {});
+  // Desligar uma candidata tardia (operação cancelada) não pode matar
+  // heartbeat/contagem da store que venceu a corrida (irmão P2, PR #3).
+  const isCurrentStore = !target || target === store;
+  if (isCurrentStore) {
+    lockWaitToken++; // cancela contagem regressiva/rechecagem pendente
+    clearInterval(heartbeatTimer); heartbeatTimer = null;
+    // keepPending: perdeu a trava — a edição continua marcada como não
+    // salva para a próxima troca pedir confirmação, nunca some calada.
+    if (!keepPending) autosave.cancel();
+  }
   if (store === target) store = null;
+  // Retorna a liberação para quem precisa aguardá-la (reabrir a mesma
+  // pasta: a candidata só adquire depois que a anterior soltou).
+  return target?.releaseLock(target.lockOwner || owner).catch(() => {});
 };
+// Restaura a store anterior após abertura que falhou/cancelou com ela
+// já desligada (reabertura da mesma pasta): readquire a trava, religa
+// heartbeat/autosave e agenda pendências — o projeto da tela nunca fica
+// sem autosave em silêncio (P2 Codex, PR #3).
+async function restorePreviousStore(previous, previousOwner) {
+  if (!previous || store === previous) return true;
+  try { await previous.acquireLock(previousOwner); }
+  catch (err) {
+    // Trava órfã ainda em nome da sessão anterior: reassumir é seguro.
+    if (!(err instanceof LockError) || !err.stale ||
+        err.lock?.owner !== previousOwner) return false;
+    try { await previous.acquireLock(previousOwner, { confirmTakeover: true }); }
+    catch { return false; }
+  }
+  store = previous; startHeartbeat();
+  if (autosave.pending) autosave.schedule();
+  return true;
+}
 // Adquire a trava; trava órfã só é assumida com clique explícito do autor.
 // Polimento: trava ainda "viva" (reabertura rápida, <35s) mostra contagem
 // regressiva e recheca sozinha com o mesmo handle, sem novo seletor de
 // pasta. Se o heartbeat renovar (outra aba viva de verdade), desiste após
 // ~40s com a mensagem original. Trocar de projeto/fechar cancela a espera.
-async function acquireWithTakeover(candidate, candidateOwner = owner) {
+async function acquireWithTakeover(candidate, candidateOwner = owner,
+  { ownLockOwner = null, isCurrent = () => true } = {}) {
   const token = ++lockWaitToken;
   const deadline = Date.now() + 40_000;
   for (;;) {
     try { return await candidate.acquireLock(candidateOwner); }
     catch (err) {
       if (!(err instanceof LockError)) throw err;
+      // Trava viva é da própria store anterior (reabrir a mesma pasta):
+      // não é outra sessão nem espera contagem — quem chamou desliga a
+      // anterior e tenta de novo (P2 Codex, PR #3).
+      if (ownLockOwner && err.lock?.owner === ownLockOwner) {
+        err.ownLock = true; throw err;
+      }
       if (!err.stale && err.retryAfterMs > 0 && Date.now() < deadline) {
         let remaining = err.retryAfterMs;
         while (remaining > 0) {
-          if (token !== lockWaitToken)
+          if (token !== lockWaitToken || !isCurrent())
             throw new Error('espera pela trava cancelada (troca de projeto).');
           status(`Sessão anterior ainda encerrando: a trava libera em ` +
             `${Math.ceil(remaining / 1000)}s — aguardando e rechecando ` +
@@ -206,6 +240,10 @@ $('importar').addEventListener('change', async ev => {
       status('Importação cancelada: o projeto atual continua na tela ' +
         'para você salvar as últimas edições.'); return;
     }
+    // Reconferir o token após o flush (P2 Codex, PR #3): se outra ação
+    // começou durante a gravação, esta importação está velha e NÃO
+    // troca o projeto — a ação nova é dona da tela.
+    if (!ops.isCurrent(token)) return;
     detachStore();
     project = imported;
     currentId = project.chapters[0]?.id; lastBatch = null; render();
@@ -252,7 +290,8 @@ $('abrir-pasta').onclick = async () => {
   // Dono único por candidata: liberação tardia de uma abertura cancelada
   // nunca derruba a trava da sessão que venceu a corrida.
   const candidateOwner = `${owner}-${token}`;
-  let candidate = null;
+  let candidate = null, candidateAcquired = false;
+  let previous = null, previousOwner = null, previousDetached = false;
   try {
     const dir = await pickFolder(); if (!dir) return;
     if (!ops.isCurrent(token)) return;
@@ -262,32 +301,76 @@ $('abrir-pasta').onclick = async () => {
         'para você salvar as últimas edições.'); return;
     }
     if (!ops.isCurrent(token)) return;
-    const editorBefore = $('editor').value;
-    detachStore(); // solta a pasta anterior antes de travar a nova
-    await acquireWithTakeover(candidate, candidateOwner);
+    // Transacional (P2 Codex, PR #3): a store anterior CONTINUA ligada
+    // (heartbeat + autosave) até a candidata estar adquirida e carregada.
+    // Se a abertura falhar, o projeto da tela segue com autosave — nunca
+    // fica órfão em silêncio. Só reabrir a MESMA pasta desliga a anterior
+    // antes (a trava viva é dela), e falha depois disso a restaura.
+    previous = store; previousOwner = previous?.lockOwner || owner;
+    saveEditor();
+    const projectBefore = project, stateBefore = serializeProject(project);
+    const acquireOpts = { ownLockOwner: previous ? previousOwner : null,
+      isCurrent: () => ops.isCurrent(token) };
+    try { await acquireWithTakeover(candidate, candidateOwner, acquireOpts); }
+    catch (err) {
+      if (!err.ownLock || !previous || !ops.isCurrent(token)) throw err;
+      await detachStore(previous); previousDetached = true;
+      if (!ops.isCurrent(token)) return;
+      await acquireWithTakeover(candidate, candidateOwner,
+        { isCurrent: () => ops.isCurrent(token) });
+    }
+    candidateAcquired = true;
     if (!ops.isCurrent(token)) { await candidate.releaseLock(candidateOwner); return; }
-    let loaded;
-    try { loaded = await candidate.load(); }
-    catch (err) { await candidate.releaseLock(candidateOwner); throw err; }
+    const loaded = await candidate.load();
     if (!ops.isCurrent(token)) { await candidate.releaseLock(candidateOwner); return; }
-    // Edição feita enquanto a pasta abria pertence ao projeto anterior
-    // (já desligado): nunca descartar calada ao trocar a tela.
-    if ($('editor').value !== editorBefore && !window.confirm(
-      'Você editou o projeto anterior enquanto a pasta abria e essas ' +
-      'edições não foram salvas (a pasta anterior já foi desligada).\n\n' +
-      'Abrir a pasta mesmo assim, descartando essas edições? ' +
-      'Cancelar mantém o projeto anterior na tela (autosave desligado: ' +
-      'reabra a pasta dele para salvar).')) {
-      await candidate.releaseLock(candidateOwner);
-      status('Abertura cancelada: projeto anterior mantido na tela, ' +
-        'autosave desligado — reabra a pasta dele para salvar as edições.');
+    // Mudança feita enquanto a pasta abria (edição, snapshot, lote)
+    // pertence ao projeto anterior: com a store anterior ainda ligada,
+    // grava nela; só pede descarte se não der para gravar. Nunca some
+    // calada ao trocar a tela (família P2 Codex, PR #3).
+    saveEditor();
+    let changed = project !== projectBefore ||
+      serializeProject(project) !== stateBefore;
+    if (changed && previous && !previousDetached && store === previous)
+      changed = !await autosave.flush();
+    if (!ops.isCurrent(token)) { await candidate.releaseLock(candidateOwner); return; }
+    if (changed && !window.confirm(
+      'Você alterou o projeto anterior enquanto a pasta abria e essas ' +
+      'alterações não foram salvas.\n\n' +
+      'Abrir a pasta mesmo assim, descartando essas alterações? ' +
+      'Cancelar mantém o projeto anterior na tela, com o autosave dele.')) {
+      await candidate.releaseLock(candidateOwner); candidateAcquired = false;
+      const restored = !previousDetached ||
+        await restorePreviousStore(previous, previousOwner);
+      status(restored
+        ? 'Abertura cancelada: projeto anterior mantido na tela, ' +
+          'autosave ligado — as alterações pendentes serão gravadas.'
+        : 'Abertura cancelada: projeto anterior mantido na tela, mas ' +
+          'NÃO foi possível religar o autosave dele — reabra a pasta ' +
+          'dele para salvar as alterações pendentes.');
       return;
     }
+    if (changed) autosave.cancel(); // descarte confirmado pelo autor
+    if (previous && !previousDetached) detachStore(previous);
     project = loaded; store = candidate; startHeartbeat();
     currentId = project.chapters[0]?.id; lastBatch = null; render();
     status(`Pasta aberta: ${project.title}. Autosave ligado, trava de escritor ativa.`);
   } catch (err) {
-    if (ops.isCurrent(token)) status(`Não abriu a pasta: ${err.message}`);
+    if (candidateAcquired && candidate)
+      await candidate.releaseLock(candidateOwner).catch(() => {});
+    if (!ops.isCurrent(token)) return;
+    // Falha com a anterior já desligada (mesma pasta): restaura store,
+    // heartbeat e pendências antes de avisar — nada fica sem autosave
+    // em silêncio (P2 Codex, PR #3).
+    let aviso = '';
+    if (previousDetached && previous)
+      aviso = await restorePreviousStore(previous, previousOwner)
+        ? ' Projeto anterior mantido na tela, autosave religado.'
+        : ' ATENÇÃO: projeto anterior mantido na tela, mas NÃO foi ' +
+          'possível religar o autosave dele — reabra a pasta dele ' +
+          'para salvar as alterações pendentes.';
+    else if (previous)
+      aviso = ' Projeto anterior mantido na tela, autosave ligado.';
+    status(`Não abriu a pasta: ${err.message}${aviso}`);
   }
 };
 $('salvar-pasta').onclick = async () => {
@@ -301,9 +384,9 @@ $('salvar-pasta').onclick = async () => {
       // a esta pasta — sem trava, sem heartbeat, sem autosave (P1 Codex).
       const candidate = new ProjectStore(new FsAccessAdapter(dir));
       const candidateOwner = `${owner}-${token}`;
-      candidateSaving = true;
       try {
-        await acquireWithTakeover(candidate, candidateOwner);
+        await acquireWithTakeover(candidate, candidateOwner,
+          { isCurrent: () => ops.isCurrent(token) });
         if (!ops.isCurrent(token)) { await candidate.releaseLock(candidateOwner); return; }
         const saved = await hangarSave(true, candidate);
         if (!ops.isCurrent(token)) { detachStore(candidate); return; }
@@ -313,7 +396,7 @@ $('salvar-pasta').onclick = async () => {
           // como pendentes: agenda a gravação delas agora (P2 Codex).
           if (autosave.pending) autosave.schedule();
         } else detachStore(candidate);
-      } finally { candidateSaving = false; }
+      } catch (err) { detachStore(candidate); throw err; }
     } else await autosave.flush({ force: true });
   } catch (err) {
     if (ops.isCurrent(token)) status(`NÃO SALVOU: ${err.message}`);

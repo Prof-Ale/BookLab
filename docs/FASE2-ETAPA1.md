@@ -130,3 +130,34 @@ corridas assíncronas; merge pausado e Alê autorizou corrigir os três:
 
 Regressões determinísticas em `tests/async-races.test.js` (4 testes,
 incl. o irmão da liberação tardia). Suíte: 45/45.
+
+## 2 P2 corrigidos: troca de projeto transacional (2026-12-17)
+
+Revisão do Codex sobre `fe7453e` achou mais duas perdas silenciosas da
+mesma família; merge pausado e Alê autorizou corrigir os dois, com
+auditoria preventiva de todos os caminhos assíncronos de troca
+(importar, criar limpo, exemplo, abrir pasta, salvar na pasta):
+
+- **Importação velha após o flush**: o token de operação só era
+  reconferido quando o flush falhava; no sucesso, uma importação
+  iniciada antes de outra ação ainda trocava o projeto. Agora o token
+  é reconferido após o flush, antes de desligar/aplicar — como já
+  faziam criar/exemplo. A espera da trava (contagem regressiva) também
+  cancela quando o token da operação vence.
+- **Abertura que falha deixava o anterior sem autosave**: a pasta
+  anterior era desligada antes de adquirir/carregar a nova. Agora a
+  abertura é transacional: a store anterior continua ligada
+  (heartbeat + autosave) até a candidata estar adquirida e carregada;
+  mudança feita durante a abertura (edição, snapshot, lote) é gravada
+  na pasta anterior, e só pede descarte se não der para gravar.
+  Reabrir a mesma pasta desliga a anterior só após detectar que a
+  trava viva é dela, e qualquer falha/cancelamento depois disso
+  restaura store, heartbeat e pendências, com aviso visível.
+- **Irmãos da auditoria**: edição sem store ligada (projeto
+  importado/novo sem pasta, trava perdida, abertura falha) agora marca
+  pendência sempre — trocar de projeto pede confirmação de descarte;
+  desligar uma candidata tardia não mata heartbeat/contagem da store
+  vencedora.
+
+Regressões determinísticas em `tests/switch-transaction.test.js`
+(5 testes). Suíte: 50/50.
